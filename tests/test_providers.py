@@ -44,7 +44,7 @@ class ProviderRoutingTests(unittest.TestCase):
         }
         with patch.dict(os.environ, env, clear=True):
             provider = configured_providers("deep")[0]
-        self.assertEqual(provider.models, ("gemini-custom-deep", "gemini-2.5-pro"))
+        self.assertEqual(provider.models, ("gemini-custom-deep", "gemini-3.8-flash"))
         self.assertTrue(provider.endpoint.endswith("/v1beta/openai/chat/completions"))
 
     def test_fallback_is_limited_to_retryable_provider_errors(self):

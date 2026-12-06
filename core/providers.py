@@ -74,10 +74,10 @@ def configured_providers(mode: str = "quick", has_image: bool = False) -> list[P
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     if gemini_key:
         quick_model = os.getenv("KIEMAEN_GEMINI_QUICK_MODEL", "gemini-3.8-flash")
-        deep_model = os.getenv("KIEMAEN_GEMINI_DEEP_MODEL", "gemini-3.8-pro")
+        deep_model = os.getenv("KIEMAEN_GEMINI_DEEP_MODEL", "gemini-2.5-pro")
         vision_model = os.getenv("KIEMAEN_GEMINI_VISION_MODEL", "gemini-3.8-flash")
         model = vision_model if has_image else (deep_model if selected_mode == "deep" else quick_model)
-        fallback_model = "gemini-2.5-flash" if has_image or selected_mode == "quick" else "gemini-2.5-pro"
+        fallback_model = "gemini-2.5-flash" if has_image or selected_mode == "quick" else "gemini-3.8-flash"
         providers["gemini"] = ProviderConfig(
             name="gemini",
             endpoint="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",

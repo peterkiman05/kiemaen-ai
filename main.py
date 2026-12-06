@@ -237,7 +237,7 @@ async def capabilities():
     provider_names = available_provider_names()
     active_capabilities = [
         "Quick and Deep response modes with automatic mode selection",
-        "Text conversation through the Groq chat API",
+        "Provider-neutral chat completion through configured AI providers",
         "JPEG, PNG and WebP image input with bounded upload size",
         "PDF, DOCX and UTF-8 text document extraction with upload limits",
         "Email verification and login codes",
