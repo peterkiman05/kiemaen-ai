@@ -61,6 +61,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dotenv import load_dotenv
 
 from core.brain import ask_kiemaen
+from core.providers import available_provider_names
 from core.memory_store import (
     init_memory_store, close_memory_store, memory_store_status,
     memory_store_configured, clear_conversation_history,
@@ -233,6 +234,7 @@ async def me(session_token: str = Cookie(default=None)):
 
 @app.get("/capabilities")
 async def capabilities():
+    provider_names = available_provider_names()
     active_capabilities = [
         "Quick and Deep response modes with automatic mode selection",
         "Text conversation through the Groq chat API",
@@ -245,6 +247,8 @@ async def capabilities():
         "Admin-gated evolution authorization; no autonomous code changes",
         "Paired Android command channel: direct alarm creation and opening installed apps, with revocable scoped tokens and expiring one-time command delivery"
     ]
+    if provider_names:
+        active_capabilities.append("Configured AI providers: " + ", ".join(provider_names))
     if memory_store_status() == "connected":
         active_capabilities.append("Per-account rolling conversation history in the configured PostgreSQL database")
 
@@ -252,7 +256,7 @@ async def capabilities():
         "Aiven/PostgreSQL-backed browser accounts and tasks",
         "Web research with source citations",
         "A real OS-isolated code execution sandbox",
-        "Multi-provider AI routing",
+        "Native model tool-calling and safe multi-step task orchestration",
         "Arbitrary Android device actions (intentionally unsupported; only alarms and installed-app launching are allowed)",
         "Automated outcome-based learning"
     ]
@@ -262,7 +266,8 @@ async def capabilities():
     return {
         "status": "ok",
         "runtime_entrypoint": "app.main:app -> main.app",
-        "ai_provider": "Groq",
+        "ai_provider": ", ".join(name.title() for name in provider_names) if provider_names else "None configured",
+        "ai_providers": provider_names,
         "active_capabilities": active_capabilities,
         "not_yet_integrated": not_yet_integrated,
         "database_status": {

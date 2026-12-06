@@ -11,9 +11,8 @@ import os
 import re
 from typing import Optional
 
-from groq import AsyncGroq
-
 from core.memory_store import get_conversation_history, save_conversation_turn
+from core.providers import configured_providers, create_chat_completion, error_status, should_fallback
 
 
 QUICK_MODEL = os.getenv("KIEMAEN_QUICK_MODEL", "openai/gpt-oss-20b")
@@ -74,30 +73,16 @@ async def ask_kiemaen(
     del is_admin  # Role checks remain in the authenticated API route.
     memory_enabled = bool(user_id and user_key and user_key != "guest")
     history = await get_conversation_history(user_key, limit=12) if memory_enabled else []
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
+    selected_mode = choose_mode(prompt, mode)
+    has_image = bool(image_bytes)
+    providers = configured_providers(selected_mode, has_image)
+    if not providers:
         return (
-            "Kiemaen is not connected to its AI provider yet. Add a valid "
-            "GROQ_API_KEY to the service environment, then restart the app.",
+            "Kiemaen has no configured AI provider. Configure GROQ_API_KEY, GEMINI_API_KEY, "
+            "or OPENAI_API_KEY in the service environment, then restart the app.",
             "configuration",
         )
 
-    selected_mode = choose_mode(prompt, mode)
-    has_image = bool(image_bytes)
-    # Migrate retired model IDs even if an old Render environment variable remains.
-    aliases = {
-        "llama-3.1-8b-instant": "openai/gpt-oss-20b",
-        "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
-        "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
-        "qwen/qwen3.6-27b": "qwen/qwen3.8-27b",
-    }
-    requested_model = VISION_MODEL if has_image else (DEEP_MODEL if selected_mode == "deep" else QUICK_MODEL)
-    model = aliases.get(requested_model, requested_model)
-    fallback_models = [model] if has_image else list(dict.fromkeys([
-        model,
-        "openai/gpt-oss-20b" if selected_mode == "quick" else "openai/gpt-oss-120b",
-        "openai/gpt-oss-120b" if selected_mode == "quick" else "openai/gpt-oss-20b",
-    ]))
     system_prompt = DEEP_SYSTEM if selected_mode == "deep" else QUICK_SYSTEM
     if voice_mode:
         system_prompt += ("\n\nAndroid device action policy: the user is speaking to Kiemaen from their "
@@ -136,34 +121,53 @@ async def ask_kiemaen(
         user_content = user_text
 
     try:
-        client = AsyncGroq(api_key=api_key)
-        try:
-            completion = None
-            last_error = None
-            for candidate_model in fallback_models:
+        completion = None
+        last_error = None
+        messages = [
+            {"role": "system", "content": system_prompt},
+            *history,
+            {"role": "user", "content": user_content},
+        ]
+
+        for provider in providers:
+            for model_index, candidate_model in enumerate(provider.models):
                 try:
-                    options = {"reasoning_effort": "high"} if selected_mode == "deep" and not has_image and candidate_model.startswith("openai/gpt-oss-") else {}
-                    completion = await client.chat.completions.create(
-                        model=candidate_model,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            *history,
-                            {"role": "user", "content": user_content},
-                        ],
-                        **options,
+                    options = {}
+                    if (
+                        provider.name == "groq"
+                        and selected_mode == "deep"
+                        and not has_image
+                        and candidate_model.startswith("openai/gpt-oss-")
+                    ):
+                        options["reasoning_effort"] = "high"
+                    completion = await create_chat_completion(
+                        provider,
+                        candidate_model,
+                        messages,
+                        options=options,
                     )
-                    model = candidate_model
                     break
                 except Exception as provider_error:
                     last_error = provider_error
-                    if getattr(provider_error, "status_code", None) != 404:
-                        raise
-            if completion is None:
-                raise last_error or RuntimeError("No configured AI model is available.")
-        finally:
-            await client.close()
+                    status = error_status(provider_error)
+                    # A missing model may be a model-ID issue, so try this
+                    # provider's next configured model before failing over.
+                    if status == 404 and model_index < len(provider.models) - 1:
+                        continue
+                    if should_fallback(provider_error):
+                        break
+                    raise
+            if completion is not None:
+                break
 
-        answer = completion.choices[0].message.content or ""
+        if completion is None:
+            raise last_error or RuntimeError("No configured AI provider is available.")
+
+        answer = (
+            completion.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content") or ""
+        )
         if memory_enabled and answer:
             memory_prompt = (prompt or "").strip() or "The user sent an attachment for analysis."
             if image_bytes:
@@ -182,13 +186,13 @@ async def ask_kiemaen(
         # Keep provider details in server logs, not exposed to end users.
         import logging
         logging.exception("Kiemaen provider request failed")
-        status = getattr(exc, "status_code", None)
+        status = error_status(exc)
         if status == 401:
-            message = "Kiemaen's AI connection needs attention. The provider rejected its API key; refresh GROQ_API_KEY in Render."
+            message = "Kiemaen could not authenticate with its configured AI providers. Check the provider API keys in Render."
         elif status == 429:
-            message = "Kiemaen has reached the AI provider's current usage limit. Please wait a little and try again."
+            message = "Kiemaen's configured AI providers are currently rate-limited. Please wait and try again."
         elif status == 404:
-            message = "Kiemaen's configured AI models are unavailable to this provider account. Check model access in GroqCloud."
+            message = "The configured AI providers could not access the selected models. Check the model IDs and account access."
         else:
             message = "Kiemaen couldn't reach its AI provider just now. Please try again shortly."
         return (message, "error")
