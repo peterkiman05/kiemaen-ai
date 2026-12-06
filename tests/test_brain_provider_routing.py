@@ -56,7 +56,7 @@ class BrainProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
         ):
             answer, category = await ask_kiemaen("Hello")
         self.assertEqual(category, "configuration")
-        self.assertIn("no configured AI provider", answer.lower())
+        self.assertIn("no configured ai provider", answer.lower())
 
 
 if __name__ == "__main__":
