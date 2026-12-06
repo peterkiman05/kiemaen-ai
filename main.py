@@ -244,6 +244,7 @@ async def capabilities():
         "Argon2id password hashing",
         "Browser sessions with hashed token storage",
         "User-scoped task commands: TASK:, SHOW_TASKS and DONE_TASK",
+        "Bounded, schema-validated model tool calls for signed-in planner actions (create, list, complete), with per-request limits",
         "Admin-gated evolution authorization; no autonomous code changes",
         "Paired Android command channel: direct alarm creation and opening installed apps, with revocable scoped tokens and expiring one-time command delivery"
     ]
@@ -256,7 +257,7 @@ async def capabilities():
         "Aiven/PostgreSQL-backed browser accounts and tasks",
         "Web research with source citations",
         "A real OS-isolated code execution sandbox",
-        "Native model tool-calling and safe multi-step task orchestration",
+        "General agent orchestration and external-service tools (Calendar, notifications, web research, and communications)",
         "Arbitrary Android device actions (intentionally unsupported; only alarms and installed-app launching are allowed)",
         "Automated outcome-based learning"
     ]
