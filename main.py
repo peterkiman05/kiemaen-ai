@@ -55,6 +55,8 @@ async def lifespan(app):
 
 import os
 import difflib
+import logging
+import uuid
 from fastapi import FastAPI, Form, File, UploadFile, Cookie, Response, Request, Depends, HTTPException, Header
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,6 +103,7 @@ from core.device_agent import (
 )
 
 load_dotenv()
+logger = logging.getLogger("kiemaen.chat")
 
 # ==========================================
 # 1. INITIALIZE FASTAPI APP & FIREWALL
@@ -452,9 +455,12 @@ async def chat(
 
         if stripped_cmd.upper().startswith("DONE_TASK"):
             parts = stripped_cmd.split()
-            if len(parts) >= 2 and parts[1].isdigit() and user["id"]:
-                complete_task(user["id"], int(parts[1]))
-                return {"status": "ok", "response": f"Task {parts[1]} marked as completed.", "category": "meta"}
+            if len(parts) == 2 and parts[1].isdigit() and user["id"]:
+                task_id = int(parts[1])
+                if complete_task(user["id"], task_id):
+                    return {"status": "ok", "response": f"Task {task_id} marked as completed.", "category": "meta"}
+                return {"status": "error", "message": "That task was not found in your planner.", "category": "meta"}
+            return {"status": "error", "message": "Use DONE_TASK followed by a valid task ID.", "category": "meta"}
 
         device_command = parse_device_command(stripped_cmd) if not image_bytes and not doc_text else None
         if device_command and user["id"]:
@@ -474,8 +480,23 @@ async def chat(
         reply, category = await ask_kiemaen(text, image_bytes, doc_text=doc_text, user_key=user_key, is_admin=is_admin, user_id=user["id"], mode=mode, image_mime=image_mime, voice_mode=(client == "android_voice"))
         return {"status": "ok", "response": reply, "category": category}
 
-    except Exception as e:
-        return JSONResponse(status_code=200, content={"status": "error", "message": f"[ERROR] {str(e)}"})
+    except Exception:
+        # Keep provider/database internals out of browser responses while leaving
+        # enough server-side context to diagnose the failed request.
+        request_id = uuid.uuid4().hex[:12]
+        logger.exception(
+            "Chat request failed (request_id=%s, user_id=%s)",
+            request_id,
+            user.get("id", 0),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "message": "Kiemaen could not complete that request. Please try again.",
+                "request_id": request_id,
+            },
+        )
 
 if __name__ == "__main__":
     import uvicorn
