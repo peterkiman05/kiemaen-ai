@@ -7,6 +7,7 @@ centralised in core.providers so configured AI services can be used in order.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import re
 from typing import Optional
@@ -18,6 +19,7 @@ from core.providers import (
     error_status,
     should_fallback,
 )
+from core.tool_registry import TOOL_DEFINITIONS, execute_tool
 
 
 QUICK_SYSTEM = """You are Kiemaen, one unified personal AI assistant.
@@ -69,6 +71,15 @@ def _response_text(data: dict) -> str:
                 parts.append(item["text"])
         return "\n".join(parts)
     return ""
+
+
+def _tool_calls(data: dict) -> list[dict]:
+    choices = data.get("choices") or []
+    if not choices:
+        return []
+    message = (choices[0] or {}).get("message") or {}
+    calls = message.get("tool_calls") or []
+    return calls if isinstance(calls, list) else []
 
 
 async def ask_kiemaen(
@@ -141,28 +152,104 @@ async def ask_kiemaen(
 
     last_error = None
     answer = ""
+    action_receipts: list[str] = []
+    executed_tool_calls = 0
+    tools_enabled = bool(user_id and not has_image)
+    max_tool_rounds = 4
+    max_tool_calls = 4
     for provider in providers:
         provider_succeeded = False
         for candidate_model in provider.models:
             try:
-                options = {}
-                if (
-                    selected_mode == "deep"
-                    and not has_image
-                    and provider.name == "groq"
-                    and candidate_model.startswith("openai/gpt-oss-")
-                ):
-                    options["reasoning_effort"] = "high"
-                completion = await create_chat_completion(
-                    provider, candidate_model, messages, options
-                )
-                answer = _response_text(completion)
-                if not answer:
-                    raise ValueError(f"{provider.name} returned an empty assistant response.")
-                provider_succeeded = True
-                break
+                for tool_round in range(max_tool_rounds + 1):
+                    options = {}
+                    if (
+                        selected_mode == "deep"
+                        and not has_image
+                        and provider.name == "groq"
+                        and candidate_model.startswith("openai/gpt-oss-")
+                    ):
+                        options["reasoning_effort"] = "high"
+                    if tools_enabled and tool_round < max_tool_rounds:
+                        options["tools"] = TOOL_DEFINITIONS
+                        options["tool_choice"] = "auto"
+                    elif tools_enabled:
+                        options["tools"] = TOOL_DEFINITIONS
+                        options["tool_choice"] = "none"
+
+                    completion = await create_chat_completion(
+                        provider, candidate_model, messages, options
+                    )
+                    calls = _tool_calls(completion) if tools_enabled else []
+                    if calls and tool_round < max_tool_rounds:
+                        choice_message = (completion.get("choices") or [{}])[0].get("message") or {}
+                        normalised_calls = []
+                        for index, call in enumerate(calls):
+                            if not isinstance(call, dict):
+                                continue
+                            safe_call = dict(call)
+                            function = safe_call.get("function") or {}
+                            tool_name = str(function.get("name") or "unknown_tool")
+                            call_id = str(safe_call.get("id") or f"kiemaen-{tool_name}-{tool_round}-{index}")
+                            safe_call["id"] = call_id
+                            normalised_calls.append(safe_call)
+                        messages.append({
+                            "role": "assistant",
+                            "content": choice_message.get("content") or "[Function call]",
+                            "tool_calls": normalised_calls,
+                        })
+                        for index, call in enumerate(normalised_calls):
+                            call_id = str(call["id"])
+                            function = call.get("function") or {}
+                            tool_name = function.get("name", "")
+                            raw_arguments = function.get("arguments", "{}")
+                            try:
+                                if executed_tool_calls >= max_tool_calls:
+                                    result, mutated = ({"ok": False, "error": "The per-request tool-call limit has been reached."}, False)
+                                else:
+                                    executed_tool_calls += 1
+                                    arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+                                    result, mutated = execute_tool(tool_name, arguments, user_id)
+                            except Exception as tool_error:
+                                result, mutated = ({"ok": False, "error": "The requested planner action could not be completed."}, False)
+                                logging.warning("Kiemaen tool execution failed: %s", str(tool_error)[:300])
+                            if mutated and result.get("message"):
+                                action_receipts.append(str(result["message"]))
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "name": tool_name or "unknown_tool",
+                                "content": json.dumps(result, ensure_ascii=False),
+                            })
+                        # Continue the same provider conversation with verified tool results.
+                        continue
+
+                    if calls and tool_round >= max_tool_rounds:
+                        answer = (
+                            "I reached the safe limit of four tool-execution rounds for this request. "
+                            "The actions completed so far are: " + "; ".join(action_receipts)
+                            if action_receipts else
+                            "I reached the safe limit of four tool-execution rounds. Please narrow the request."
+                        )
+                    else:
+                        answer = _response_text(completion)
+                    if not answer:
+                        raise ValueError(f"{provider.name} returned an empty assistant response.")
+                    provider_succeeded = True
+                    break
+                if provider_succeeded:
+                    break
             except Exception as provider_error:
                 last_error = provider_error
+                # Never replay a state-changing tool call against another provider.
+                if action_receipts:
+                    answer = (
+                        "I completed the requested planner action(s): "
+                        + "; ".join(action_receipts)
+                        + ". The AI provider then became unavailable, so I could not generate a fuller response."
+                    )
+                    provider_succeeded = True
+                    break
                 if not should_fallback(provider_error):
                     break
         if provider_succeeded:

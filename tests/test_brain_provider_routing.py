@@ -40,7 +40,7 @@ class BrainProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
             "choices": [{"message": {
                 "content": None,
                 "tool_calls": [{
-                    "id": "call-1",
+                    "id": "",
                     "type": "function",
                     "function": {"name": "create_task", "arguments": '{"title":"Pay rent"}'},
                 }],
@@ -59,8 +59,14 @@ class BrainProviderRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("added Pay rent", answer)
         self.assertEqual(execute.call_count, 1)
         self.assertEqual(call.await_count, 2)
-        self.assertEqual(call.await_args.args[2][-1]["role"], "tool")
-        self.assertIn("tool_call_id", call.await_args.args[2][-1])
+        messages = call.await_args.args[2]
+        assistant_tool_message = messages[-2]
+        tool_result_message = messages[-1]
+        self.assertEqual(assistant_tool_message["role"], "assistant")
+        self.assertTrue(assistant_tool_message["content"])
+        self.assertEqual(assistant_tool_message["tool_calls"][0]["id"], tool_result_message["tool_call_id"])
+        self.assertEqual(tool_result_message["role"], "tool")
+        self.assertEqual(tool_result_message["name"], "create_task")
 
     async def test_guest_does_not_receive_personal_tools(self):
         provider = ProviderConfig("gemini", "https://example.invalid/chat", "secret", ("test-model",))
